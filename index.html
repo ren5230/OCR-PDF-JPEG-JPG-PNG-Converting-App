@@ -92,6 +92,7 @@ select,.btn{min-height:44px;border-radius:10px;border:1px solid #3a4251;backgrou
 <style>
 textarea{flex:1;min-height:420px;width:100%;border:0;resize:vertical;padding:18px;background:transparent;color:var(--ink);font:16px/1.75 "Noto Sans KR",system-ui,sans-serif}
 textarea:focus{outline:none}
+.tog{display:inline-flex;align-items:center;gap:6px;font-size:14px;color:var(--ink);min-height:40px;padding:0 6px;cursor:pointer}.tog input{width:18px;height:18px;accent-color:#c9a800}
 .stat{padding:10px 14px;border-top:1px solid var(--line);font-size:13px;color:var(--mute);display:flex;flex-wrap:wrap;gap:4px 16px}
 .stat i{font-style:normal;display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
 .tips{max-width:1240px;margin:0 auto;padding:0 max(5vw,16px) 40px;color:var(--mute);font-size:14px}
@@ -100,7 +101,7 @@ textarea:focus{outline:none}
 </style>
   <section class="card" aria-label="인식 결과">
     <div class="bar"><span><b>결과</b> <span id="state">대기 중</span></span>
-      <span class="ctl"><button class="btn" id="clean" disabled title="줄바꿈 정리">줄 합치기</button><button class="btn pri" id="copy" disabled>복사</button></span></div>
+      <span class="ctl"><label class="tog" title="칸 사이 간격을 보고 표의 열을 나눕니다"><input type="checkbox" id="tbl" checked> 표 모드</label><button class="btn" id="clean" disabled title="줄바꿈 정리">줄 합치기</button><button class="btn" id="copy" disabled>복사</button><button class="btn pri" id="xls" disabled title="표 모드의 칸 나누기대로 엑셀 파일 저장">엑셀 저장</button></span></div>
     <textarea id="out" placeholder="인식된 텍스트가 여기에 나타납니다. 직접 고칠 수도 있어요." spellcheck="false"></textarea>
     <div class="stat"><span id="conf">신뢰도 —</span><span><i style="background:var(--hl)"></i>확실</span><span><i style="background:#ff8a65"></i>불확실 (확인 필요)</span></div>
   </section>
@@ -114,14 +115,16 @@ textarea:focus{outline:none}
     <li>손글씨와 아주 작은 글씨는 정확도가 떨어집니다.</li>
     <li>처음 한 번은 언어 데이터(약 1.5~3MB)를 불러오느라 조금 걸립니다.</li>
     <li>주황색 표시는 신뢰도가 낮은 단어예요. 누르면 결과에서 찾아 줍니다.</li>
+    <li><b>표 모드</b>를 켜면 칸 사이를 탭으로 나눠요. <b>엑셀 저장</b>을 누르면 그대로 열이 나뉜 .xlsx 파일이 받아집니다. 결과 칸에서 고친 내용도 반영돼요.</li>
   </ul>
 </section>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
 {
 const $=id=>document.getElementById(id);
-let worker=null,workerLang='',src=null,rot=0,enhance=false,words=[],job=0;
+let worker=null,workerLang='',src=null,rot=0,enhance=false,words=[],job=0,last=null,fname='ocr';
 const LS='ocr-lang';
 try{const v=localStorage.getItem(LS);if(v&&[...$('lang').options].some(o=>o.value===v))$('lang').value=v}catch(e){}
 
@@ -141,7 +144,7 @@ async function getWorker(lang){
 function loadFile(f){
   if(!f||!f.type.startsWith('image/')){$('state').textContent='이미지 파일만 넣을 수 있어요';return}
   const r=new FileReader();
-  r.onload=()=>{const im=new Image();im.onload=()=>{src=im;rot=0;$('meta').textContent=(f.name||'붙여넣은 이미지')+' · '+im.naturalWidth+'×'+im.naturalHeight;run()};im.src=r.result};
+  r.onload=()=>{const im=new Image();im.onload=()=>{src=im;rot=0;fname=((f.name||'image').replace(/\.[^.]+$/,'')||'image');$('meta').textContent=(f.name||'붙여넣은 이미지')+' · '+im.naturalWidth+'×'+im.naturalHeight;run()};im.src=r.result};
   r.readAsDataURL(f);
 }
 
@@ -167,14 +170,14 @@ async function run(){
   const my=++job,c=render(),lang=$('lang').value;
   $('img').src=c.toDataURL('image/png');
   $('empty').style.display='none';$('stage').style.display='block';$('boxes').innerHTML='';
-  $('drop').classList.add('busy');['rot','enh','copy','clean'].forEach(i=>$(i).disabled=true);
+  $('drop').classList.add('busy');['rot','enh','copy','clean','xls'].forEach(i=>$(i).disabled=true);
   $('out').value='';$('conf').textContent='신뢰도 —';setProg(0,'시작하는 중');
   try{
     const w=await getWorker(lang);
     const {data}=await w.recognize(c);
     if(my!==job)return;
-    $('out').value=data.text.trim();
     words=(data.words||[]).filter(v=>v.text.trim());
+    last=data;$('out').value=fill();
     $('boxes').innerHTML=words.map((v,i)=>{const b=v.bbox;return `<div class="box${v.confidence<70?' lo':''}" data-i="${i}" style="left:${b.x0/c.width*100}%;top:${b.y0/c.height*100}%;width:${(b.x1-b.x0)/c.width*100}%;height:${(b.y1-b.y0)/c.height*100}%"></div>`}).join('');
     const lo=words.filter(v=>v.confidence<70).length;
     $('conf').textContent=`평균 신뢰도 ${Math.round(data.confidence)}% · 단어 ${words.length}개 · 확인 필요 ${lo}개`;
@@ -182,10 +185,26 @@ async function run(){
   }catch(e){
     console.error(e);if(my===job)setProg(0,'오류: '+(e&&e.message||e));
   }finally{
-    if(my===job){$('drop').classList.remove('busy');['rot','enh','copy','clean'].forEach(i=>$(i).disabled=false)}
+    if(my===job){$('drop').classList.remove('busy');['rot','enh','copy','clean','xls'].forEach(i=>$(i).disabled=false)}
   }
 }
 
+
+function median(a){if(!a.length)return 0;a=[...a].sort((x,y)=>x-y);return a[a.length>>1]}
+function skew(){const sl=[];for(const l of (last&&last.lines)||[]){const b=l.baseline;if(b&&b.x1-b.x0>80)sl.push((b.y1-b.y0)/(b.x1-b.x0))}return median(sl)||0}
+function tableRows(ws){
+  if(!ws.length)return [];const k=skew();
+  const H=median(ws.map(w=>w.bbox.y1-w.bbox.y0))||10;
+  const cw=median(ws.map(w=>(w.bbox.x1-w.bbox.x0)/Math.max(1,[...w.text].length)))||8;
+  const it=ws.map(w=>({t:w.text,x0:w.bbox.x0,x1:w.bbox.x1,y:(w.bbox.y0+w.bbox.y1)/2-k*(w.bbox.x0+w.bbox.x1)/2})).sort((a,b)=>a.y-b.y);
+  const rows=[];
+  for(const w of it){const r=rows[rows.length-1];if(r&&Math.abs(w.y-r.y)<H*0.6){r.w.push(w);r.y=(r.y*(r.w.length-1)+w.y)/r.w.length}else rows.push({y:w.y,w:[w]})}
+  return rows.map(r=>{r.w.sort((a,b)=>a.x0-b.x0);const cells=[];let cur=null,px=0;
+    for(const w of r.w){if(cur!==null&&w.x0-px<=cw*1.8)cur+=' '+w.t;else{if(cur!==null)cells.push(cur);cur=w.t}px=w.x1}
+    if(cur!==null)cells.push(cur);return cells});
+}
+function fill(){if(!last)return '';return $('tbl').checked?tableRows(words).map(c=>c.join('\t')).join('\n'):last.text.trim()}
+function toCell(v){const t=v.trim();const n=t.replace(/,/g,'');if(/^-?\d+(\.\d+)?$/.test(n)&&!/^0\d/.test(n)&&n.length<16)return Number(n);if(/^-?\d+(\.\d+)?%$/.test(n))return Number(n.slice(0,-1))/100;return t}
 $('boxes').addEventListener('click',e=>{
   const b=e.target.closest('.box');if(!b)return;
   document.querySelectorAll('.box.on').forEach(x=>x.classList.remove('on'));b.classList.add('on');
@@ -203,6 +222,18 @@ document.addEventListener('paste',e=>{const it=[...(e.clipboardData||{}).items||
 $('lang').onchange=()=>{try{localStorage.setItem(LS,$('lang').value)}catch(e){}run()};
 $('rot').onclick=()=>{rot=(rot+90)%360;run()};
 $('enh').onclick=()=>{enhance=!enhance;$('enh').setAttribute('aria-pressed',enhance);$('enh').classList.toggle('pri',enhance);run()};
+$('tbl').onchange=()=>{if(last)$('out').value=fill()};
+$('xls').onclick=()=>{
+  const lines=$('out').value.split('\n').filter(l=>l.trim());
+  if(!lines.length)return;
+  const rows=lines.map(l=>($('tbl').checked||l.includes('\t')?l.split('\t'):[l]).map(toCell));
+  if(!window.XLSX){$('state').textContent='엑셀 모듈을 불러오지 못했어요';return}
+  const ws=XLSX.utils.aoa_to_sheet(rows);
+  const n=Math.max(...rows.map(r=>r.length));ws['!cols']=Array.from({length:n},(_,i)=>({wch:Math.min(40,Math.max(8,...rows.map(r=>String(r[i]??'').length+2)))}));
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'OCR');
+  XLSX.writeFile(wb,fname+'_OCR.xlsx');
+  $('state').textContent='엑셀 파일을 저장했어요';
+};
 $('clean').onclick=()=>{$('out').value=$('out').value.split(/\n{2,}/).map(p=>p.replace(/\s*\n\s*/g,' ')).join('\n\n')};
 $('copy').onclick=async()=>{
   const o=$('out');
